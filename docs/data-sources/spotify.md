@@ -207,6 +207,10 @@ s3://egograph/
 
 - Recently Played API は直近50件のみ取得可能
 - 増分取り込みは `played_at` の最大値をカーソルとして使用
+- リフレッシュトークンは `data/pipelines/spotify_token_cache.json` にキャッシュする
+  - Spotify がローテーションしたトークンを応答で返した場合、その値が次回以降使われる
+  - キャッシュのトークンが `invalid_grant` で拒否された場合のみ `.env` の `SPOTIFY_REFRESH_TOKEN` へフォールバックする。手動で再認証したトークンを `.env` に書けばそのまま回復する
+  - 保存先は `SPOTIFY_TOKEN_CACHE_PATH` で変更できる
 
 ### 11.3 将来拡張
 

@@ -297,6 +297,7 @@ def run_pipeline(config: Config) -> None:
         refresh_token=config.spotify.refresh_token.get_secret_value(),
         redirect_uri=config.spotify.redirect_uri,
         scope=config.spotify.scope,
+        token_cache_path=config.spotify.token_cache_path,
     )
 
     items = collector.get_recently_played(after=after_ms)

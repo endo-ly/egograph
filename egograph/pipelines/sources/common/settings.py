@@ -5,7 +5,11 @@ import os
 from collections.abc import Callable
 from typing import TypeVar
 
-from egograph_paths import ANALYTICS_DUCKDB_PATH, PARQUET_DATA_DIR
+from egograph_paths import (
+    ANALYTICS_DUCKDB_PATH,
+    PARQUET_DATA_DIR,
+    PIPELINES_SPOTIFY_TOKEN_CACHE_PATH,
+)
 from pydantic import AliasChoices, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -61,6 +65,10 @@ class SpotifySettings(_RuntimeBaseSettings):
     scope: str = (
         "user-read-recently-played playlist-read-private playlist-read-collaborative"
     )
+    token_cache_path: str = Field(
+        default=str(PIPELINES_SPOTIFY_TOKEN_CACHE_PATH),
+        alias="SPOTIFY_TOKEN_CACHE_PATH",
+    )
 
     def to_config(self) -> SpotifyConfig:
         return SpotifyConfig(
@@ -69,6 +77,7 @@ class SpotifySettings(_RuntimeBaseSettings):
             refresh_token=self.refresh_token,
             redirect_uri=self.redirect_uri,
             scope=self.scope,
+            token_cache_path=self.token_cache_path,
         )
 
 

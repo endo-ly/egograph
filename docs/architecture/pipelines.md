@@ -428,18 +428,27 @@ return False
 
 OAuth トークン失効など**回復不能な認証エラー**を通常の `SpotifyException` / `RuntimeError` と区別する。`AuthenticationError` 発生時は `step.max_attempts` に関わらず 1 回で即失敗する。
 
+リフレッシュトークンは永続キャッシュ（既定: `data/pipelines/spotify_token_cache.json`）を優先し、拒否された場合のみ設定値へフォールバックする。Spotify はリフレッシュ応答で新しいリフレッシュトークンを返すことがあり、spotipy はそれをキャッシュへ保存する。キャッシュを無視して設定値だけを送り続けると、ローテーションのたびに恒久的に認証できなくなる。逆にキャッシュを無条件に優先すると、手動で `.env` を差し替えても古い値に固定される。
+
 ```python
-# 例: SpotifyCollector で invalid_grant を変換
-try:
-    self.auth_manager.refresh_access_token(refresh_token)
-except SpotifyOauthError as exc:
-    if exc.error == "invalid_grant":
-        raise AuthenticationError(
-            "Spotify refresh token revoked or expired"
-        ) from exc
+# 例: SpotifyCollector の認証（キャッシュ → 設定値の順に試す）
+for source, token in candidates:
+    try:
+        self.auth_manager.refresh_access_token(token)
+    except SpotifyOauthError as exc:
+        logger.warning(
+            "Spotify refresh token rejected: source=%s error=%s", source, exc.error
+        )
+        continue
+    return
+
+if last_error.error == "invalid_grant":
     raise AuthenticationError(
-        f"Spotify OAuth error: {exc.error or 'unknown'}"
-    ) from exc
+        "Spotify refresh token revoked or expired"
+    ) from last_error
+raise AuthenticationError(
+    f"Spotify OAuth error: {last_error.error or 'unknown'}"
+) from last_error
 ```
 
 ## 失敗通知 (Webhook)

@@ -7,10 +7,12 @@ Spotify Web APIに接続し、以下を収集します:
 
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import requests
 import spotipy
+from spotipy.cache_handler import CacheFileHandler, MemoryCacheHandler
 from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
 from tenacity import (
     retry,
@@ -108,6 +110,7 @@ class SpotifyCollector:
             "user-read-recently-played playlist-read-private "
             "playlist-read-collaborative"
         ),
+        token_cache_path: str | Path | None = None,
     ):
         """Spotifyコレクターを初期化します。
 
@@ -117,6 +120,7 @@ class SpotifyCollector:
             refresh_token: OAuthリフレッシュトークン
             redirect_uri: OAuthリダイレクトURI
             scope: OAuthスコープ(スペース区切り)
+            token_cache_path: 永続キャッシュの保存先。未指定なら永続化しない
         """
         self.client_id = client_id
         self.client_secret = client_secret
@@ -128,22 +132,95 @@ class SpotifyCollector:
             redirect_uri=redirect_uri,
             scope=scope,
             open_browser=False,
+            cache_handler=self._build_cache_handler(token_cache_path),
         )
-
-        try:
-            self.auth_manager.refresh_access_token(refresh_token)
-        except SpotifyOauthError as exc:
-            if exc.error == "invalid_grant":
-                raise AuthenticationError(
-                    "Spotify refresh token revoked or expired"
-                ) from exc
-            raise AuthenticationError(
-                f"Spotify OAuth error: {exc.error or 'unknown'}"
-            ) from exc
-        logger.info("Successfully refreshed Spotify access token")
+        self._authenticate(refresh_token)
 
         self.sp = spotipy.Spotify(auth_manager=self.auth_manager)
         logger.info("Spotify collector initialized")
+
+    @staticmethod
+    def _build_cache_handler(
+        token_cache_path: str | Path | None,
+    ) -> CacheFileHandler | MemoryCacheHandler:
+        """リフレッシュトークンのキャッシュハンドラを組み立てる。
+
+        Args:
+            token_cache_path: 永続キャッシュの保存先。None なら永続化しない
+
+        Returns:
+            永続キャッシュ、またはメモリのみのキャッシュハンドラ
+        """
+        if token_cache_path is None:
+            return MemoryCacheHandler()
+        cache_path = Path(token_cache_path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        return CacheFileHandler(cache_path=str(cache_path))
+
+    def _cached_refresh_token(self) -> str | None:
+        """永続キャッシュに保存されたリフレッシュトークンを返す。
+
+        Returns:
+            キャッシュされたトークン。存在しない、または読み取れない場合は None
+        """
+        try:
+            token_info = self.auth_manager.cache_handler.get_cached_token()
+        except (OSError, ValueError):
+            logger.warning("Ignoring unreadable Spotify token cache")
+            return None
+        token = (token_info or {}).get("refresh_token")
+        return token if isinstance(token, str) and token else None
+
+    def _authenticate(self, configured_refresh_token: str) -> None:
+        """キャッシュ済みトークンを優先して認証し、拒否されたら設定値へ戻す。
+
+        Spotify はリフレッシュ応答で新しいリフレッシュトークンを返すことがあり、
+        spotipy はそれをキャッシュへ保存する。保存された値を使わず設定値だけを
+        投げ続けると、ローテーションのたびに恒久的に認証できなくなる。一方で
+        キャッシュを無条件に優先すると、手動で設定値を差し替えても古い値に固定
+        される。両方を避けるため、キャッシュ → 設定値の順に試す。
+
+        Args:
+            configured_refresh_token: 設定から渡されたリフレッシュトークン
+
+        Raises:
+            AuthenticationError: すべてのトークンが拒否された場合
+        """
+        candidates: list[tuple[str, str]] = []
+        cached_refresh_token = self._cached_refresh_token()
+        if cached_refresh_token:
+            candidates.append(("cache", cached_refresh_token))
+        if all(token != configured_refresh_token for _, token in candidates):
+            candidates.append(("configured", configured_refresh_token))
+
+        rejected: list[tuple[str, SpotifyOauthError]] = []
+        for source, token in candidates:
+            try:
+                self.auth_manager.refresh_access_token(token)
+            except SpotifyOauthError as exc:
+                logger.warning(
+                    "Spotify refresh token rejected: source=%s error=%s",
+                    source,
+                    exc.error,
+                )
+                rejected.append((source, exc))
+                continue
+            if rejected:
+                logger.info(
+                    "Spotify authenticated with %s refresh token after rejection",
+                    source,
+                )
+            logger.info("Successfully refreshed Spotify access token")
+            return
+
+        _, last_error = rejected[-1]
+        if last_error.error == "invalid_grant":
+            raise AuthenticationError(
+                "Spotify refresh token revoked or expired"
+            ) from last_error
+        raise AuthenticationError(
+            f"Spotify OAuth error: {last_error.error or 'unknown'}"
+        ) from last_error
 
     @spotify_retry
     def get_recently_played(

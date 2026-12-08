@@ -59,6 +59,12 @@ sudo nano /opt/egograph/repo/egograph/pipelines/.env
 `PIPELINES_API_KEY` を必ず設定すること。
 未設定なら `/v1/health` 以外の API リクエストは 500 エラーとなる。
 
+Spotify のリフレッシュトークンは `data/pipelines/spotify_token_cache.json` にキャッシュされる。
+Spotify 側でトークンがローテーションされた場合はこのファイルが新しい値へ更新されるため、
+通常は `.env` の `SPOTIFY_REFRESH_TOKEN` を書き換える必要はない。
+手動で再認証した場合は `.env` を更新すればフォールバックで動作する。
+保存先を変える場合は `SPOTIFY_TOKEN_CACHE_PATH` を設定する。
+
 ### 起動確認
 
 ```bash
