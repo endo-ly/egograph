@@ -1,5 +1,6 @@
 """Spotify コレクタのテスト。"""
 
+import json
 import re
 
 import pytest
@@ -335,3 +336,138 @@ def test_init_raises_authentication_error_on_other_oauth_error():
 
     assert "invalid_client" in str(exc_info.value)
     assert isinstance(exc_info.value.__cause__, spotipy.oauth2.SpotifyOauthError)
+
+
+@responses.activate
+def test_init_prefers_cached_refresh_token(tmp_path):
+    """永続キャッシュのトークンを設定値より優先する。"""
+    # Arrange: キャッシュにだけ存在するトークンを用意する
+    cache_path = tmp_path / "spotify_token_cache.json"
+    cache_path.write_text(
+        json.dumps({"refresh_token": "cached_refresh_token"}), encoding="utf-8"
+    )
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={"access_token": "mock_token", "expires_in": 3600, "token_type": "Bearer"},
+        status=200,
+    )
+
+    # Act
+    SpotifyCollector(
+        client_id="test_client_id",
+        client_secret="test_client_secret",
+        refresh_token="configured_refresh_token",
+        token_cache_path=cache_path,
+    )
+
+    # Assert: キャッシュのトークンだけで認証が完結する
+    assert len(responses.calls) == 1
+    assert "refresh_token=cached_refresh_token" in str(responses.calls[0].request.body)
+
+
+@responses.activate
+def test_init_falls_back_to_configured_token_when_cache_is_rejected(tmp_path):
+    """キャッシュのトークンが拒否されたら設定値で再試行する。"""
+    # Arrange: 失効済みのキャッシュと、有効な設定値を用意する
+    cache_path = tmp_path / "spotify_token_cache.json"
+    cache_path.write_text(
+        json.dumps({"refresh_token": "stale_refresh_token"}), encoding="utf-8"
+    )
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={"error": "invalid_grant", "error_description": "Refresh token revoked"},
+        status=400,
+    )
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={"access_token": "mock_token", "expires_in": 3600, "token_type": "Bearer"},
+        status=200,
+    )
+
+    # Act
+    SpotifyCollector(
+        client_id="test_client_id",
+        client_secret="test_client_secret",
+        refresh_token="configured_refresh_token",
+        token_cache_path=cache_path,
+    )
+
+    # Assert: キャッシュ → 設定値の順に試す
+    assert len(responses.calls) == 2
+    assert "refresh_token=stale_refresh_token" in str(responses.calls[0].request.body)
+    assert "refresh_token=configured_refresh_token" in str(
+        responses.calls[1].request.body
+    )
+
+
+@responses.activate
+def test_init_persists_rotated_refresh_token(tmp_path):
+    """応答で返った新しいリフレッシュトークンをキャッシュへ保存する。"""
+    # Arrange
+    cache_path = tmp_path / "spotify_token_cache.json"
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={
+            "access_token": "mock_token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+            "refresh_token": "rotated_refresh_token",
+        },
+        status=200,
+    )
+
+    # Act: 初回の認証でローテーションが発生する
+    SpotifyCollector(
+        client_id="test_client_id",
+        client_secret="test_client_secret",
+        refresh_token="configured_refresh_token",
+        token_cache_path=cache_path,
+    )
+
+    # Assert: ローテーション後の値が永続化されている
+    cached_token_info = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert cached_token_info["refresh_token"] == "rotated_refresh_token"
+
+    # Act: 次回の初期化は保存された新しいトークンを使う
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={"access_token": "mock_token", "expires_in": 3600, "token_type": "Bearer"},
+        status=200,
+    )
+    SpotifyCollector(
+        client_id="test_client_id",
+        client_secret="test_client_secret",
+        refresh_token="configured_refresh_token",
+        token_cache_path=cache_path,
+    )
+
+    # Assert
+    assert "refresh_token=rotated_refresh_token" in str(responses.calls[1].request.body)
+
+
+@responses.activate
+def test_init_without_cache_path_does_not_touch_disk(tmp_path, monkeypatch):
+    """永続パス未指定なら、既定の .cache をワーキングディレクトリに作らない。"""
+    # Arrange
+    monkeypatch.chdir(tmp_path)
+    responses.add(
+        responses.POST,
+        "https://accounts.spotify.com/api/token",
+        json={"access_token": "mock_token", "expires_in": 3600, "token_type": "Bearer"},
+        status=200,
+    )
+
+    # Act
+    SpotifyCollector(
+        client_id="test_client_id",
+        client_secret="test_client_secret",
+        refresh_token="test_refresh_token",
+    )
+
+    # Assert
+    assert not (tmp_path / ".cache").exists()

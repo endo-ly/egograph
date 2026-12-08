@@ -33,6 +33,7 @@ class SpotifyConfig(BaseModel):
     scope: str = (
         "user-read-recently-played playlist-read-private playlist-read-collaborative"
     )
+    token_cache_path: str | None = None
 
 
 class GitHubWorklogConfig(BaseModel):
